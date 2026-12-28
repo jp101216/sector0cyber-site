@@ -1,0 +1,22 @@
+/// The indicator tool, as the page sees it.
+namespace text
+
+extern service Page {
+    /// Hands the page a piece of text. The bytes are only good during the call.
+    fn emit(bytes: [u8]) = "s0_emit"
+}
+
+/// Works on pasted text: 0 lists indicators as JSON, 1 breaks links, 2 makes them whole.
+@export("s0_text")
+pub fn run(job: u32, input: [u8]) {
+    let text = std.text.from_utf8_lossy(input)
+    provide { Page } {
+        if job == 0 {
+            Page.emit(std.json.encode(ioc.extract(text, ioc.Names.new())))
+        } else if job == 1 {
+            Page.emit(ioc.defang(text, ioc.Names.new()))
+        } else {
+            Page.emit(ioc.refang(text).text)
+        }
+    }
+}

@@ -1,0 +1,18 @@
+title: Security event log cleared
+id: 5a0d8c1e-3f0e-4c35-9a53-6a1f3c0c7b05
+status: experimental
+description: Clearing the Security log is rare in normal administration and hides earlier activity.
+author: Sector 0 Cyber
+logsource:
+  product: windows
+  service: security
+detection:
+  cleared:
+    EventID: 1102
+  condition: cleared
+falsepositives:
+  - Lab resets and image preparation
+level: high
+tags:
+  - attack.defense-evasion
+  - attack.t1070.001

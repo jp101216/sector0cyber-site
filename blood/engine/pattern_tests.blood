@@ -1,0 +1,89 @@
+/// Sigma string values against field text.
+namespace sigma
+
+priv fn hits(value: str, place: Place, text: str) -> bool {
+    Pattern.compile(value, place, false, false).matches(std.text.lower(text))
+}
+
+test "plain values ignore case and must match whole" {
+    assert hits("CMD.exe", .Whole, "cmd.EXE")
+    assert !hits("cmd.exe", .Whole, "cmd.exe ")
+}
+
+test "places" {
+    assert hits("\\cmd.exe", .End, "C:\\Windows\\System32\\cmd.exe")
+    assert !hits("\\cmd.exe", .End, "C:\\cmd.exe\\other")
+    assert hits("C:\\Temp", .Start, "c:\\temp\\a.exe")
+    assert !hits("C:\\Temp", .Start, "D:\\C:\\Temp")
+    assert hits("-enc", .Anywhere, "powershell -ENC AAAA")
+}
+
+test "wildcards" {
+    // As in Sigma, a star right after a path separator needs the separator doubled.
+    assert hits("*\\users\\\\*\\temp\\\\?.exe", .Whole, "C:\\Users\\ann\\AppData\\Temp\\a.exe")
+    assert !hits("*\\temp\\\\?.exe", .Whole, "C:\\Temp\\ab.exe")
+    assert hits("a*b*c", .Whole, "a1b2b3c")
+    assert !hits("a*b*c", .Whole, "a1b2b3d")
+    assert hits("*", .Whole, "")
+    assert hits("*", .Whole, "anything")
+}
+
+test "a question mark is one character, not one byte" {
+    assert hits("caf?", .Whole, "café")
+    assert !hits("caf??", .Whole, "café")
+}
+
+test "backslash escapes only wildcards and itself" {
+    assert hits("what\\?", .Whole, "what?")
+    assert !hits("what\\?", .Whole, "whats")
+    assert hits("a\\*b", .Whole, "a*b")
+    assert !hits("a\\*b", .Whole, "axb")
+    assert hits("\\\\*", .Whole, "\\server")
+    assert hits("C:\\Windows", .Whole, "c:\\windows")
+}
+
+test "empty value matches only empty text" {
+    assert hits("", .Whole, "")
+    assert !hits("", .Whole, "x")
+}
+
+test "cased keeps case" {
+    let p = Pattern.compile("Mimikatz", .Anywhere, true, false)
+    assert p.matches("run Mimikatz now")
+    assert !p.matches("run mimikatz now")
+}
+
+test "windash accepts every dash Windows tools do" {
+    let p = Pattern.compile(" -enc ", .Anywhere, false, true)
+    for dash in ["-", "/", "–", "—", "―"] {
+        assert p.matches("powershell ${dash}enc aaaa")
+    }
+    assert !p.matches("powershell _enc aaaa")
+    // A dash inside a word isn't an option dash.
+    let q = Pattern.compile("a-b", .Whole, false, true)
+    assert q.matches("a-b")
+    assert !q.matches("a/b")
+}
+
+/// The textbook definition, slow but plainly right.
+priv fn slow(p: str, s: str) -> bool {
+    if p.len() == 0 { return s.len() == 0 }
+    let rest = p[1..p.len()].clone()
+    if p.byte(0) == '*' {
+        for i in 0..=s.len() {
+            if slow(rest, s[i..s.len()]) { return true }
+        }
+        return false
+    }
+    s.len() > 0 && (p.byte(0) == '?' || p.byte(0) == s.byte(0)) && slow(rest, s[1..s.len()])
+}
+
+test "wildcards agree with the textbook definition" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 {
+        let p = ""
+        let s = ""
+        for _ in 0..t.pick(7) { p.push(["a", "b", "*", "?"][t.pick(4)]) }
+        for _ in 0..t.pick(8) { s.push(["a", "b"][t.pick(2)]) }
+        assert hits(p, .Whole, s) == slow(p, s)
+    }
+}

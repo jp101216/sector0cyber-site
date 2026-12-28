@@ -1,0 +1,118 @@
+/// Runs loaded rules over events and describes the hits.
+namespace sigma
+
+priv fn check_hits(c: Check, regexes: Vec<regex.Pike>, v: Value) -> bool {
+    match c.kind {
+        .Text => c.pattern.matches(if c.pattern.cased { v.raw } else { v.low }),
+        .Regex => {
+            let work = regexes[c.regex].work()
+            regex.find_first_bytes(regexes[c.regex], mut work, v.raw, 0) is .Some(_)
+        }
+        .Empty => v.raw.len() == 0,
+        .Present => true,
+        .Absent => false,
+        .Less | .LessEq | .Greater | .GreaterEq => {
+            let n = std.num.parse_i64(v.raw) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+            match c.kind {
+                .Less => n < c.number,
+                .LessEq => n <= c.number,
+                .Greater => n > c.number,
+                _ => n >= c.number,
+            }
+        }
+    }
+}
+
+/// Whether one check holds for the test's field, which may be missing.
+priv fn check_holds(c: Check, t: FieldTest, r: Rule, e: Event) -> bool {
+    if t.anywhere {
+        for v in e.values {
+            if check_hits(c, r.regexes, v) { return true }
+        }
+        return false
+    }
+    if e.value(t.slot) is .Some(v) { return check_hits(c, r.regexes, v) }
+    c.kind is .Empty | .Absent
+}
+
+priv fn test_holds(t: FieldTest, r: Rule, e: Event) -> bool {
+    for c in t.checks {
+        let ok = check_holds(c, t, r, e)
+        if ok && !t.every { return true }
+        if !ok && t.every { return false }
+    }
+    t.every
+}
+
+priv fn selection_holds(s: Selection, r: Rule, e: Event) -> bool {
+    for g in s.groups {
+        let all = for t in g.tests {
+            if !test_holds(t, r, e) { break false }
+        } else { true }
+        if all { return true }
+    }
+    false
+}
+
+/// Whether `r` fires on `e`.
+pub fn Rule.fires(r: Rule, e: Event) -> bool {
+    if !routed(r.routes, e.channel, e.id) { return false }
+    let stack: Vec<bool> = []
+    for op in r.ops {
+        match op {
+            .Sel(index) => stack.push(selection_holds(r.selections[index], r, e)),
+            .Not => {
+                let a = stack.pop() ?? false
+                stack.push(!a)
+            }
+            .And => {
+                let b = stack.pop() ?? false
+                let a = stack.pop() ?? false
+                stack.push(a && b)
+            }
+            .Or => {
+                let b = stack.pop() ?? false
+                let a = stack.pop() ?? false
+                stack.push(a || b)
+            }
+        }
+    }
+    stack.pop() ?? false
+}
+
+/// One rule firing on one event, ready to show.
+@derive(std.Json)
+pub struct Hit {
+    pub level: str,
+    pub title: str,
+    pub rule_id: str,
+    pub tags: Vec<str>,
+    pub time: str,
+    pub computer: str,
+    pub channel: str,
+    pub event_id: str,
+    pub record_id: str,
+    /// The fields the rule reads, with this event's values.
+    pub fields: Map<str, str>,
+}
+
+/// Describes `r` firing on `e`.
+pub fn Hit.of(r: Rule, e: Event, names: Vec<str>) -> Hit {
+    let fields: Map<str, str> = Map.new()
+    for s in r.selections {
+        for g in s.groups {
+            for t in g.tests {
+                if !t.anywhere {
+                    if e.value(t.slot) is .Some(v) {
+                        if !fields.contains(names[t.slot]) { fields.insert(names[t.slot].clone(), v.raw.clone()) }
+                    }
+                }
+            }
+        }
+    }
+    Hit {
+        level: r.level.name(), title: r.title.clone(), rule_id: r.id.clone(), tags: r.tags.clone(),
+        time: e.time.clone(), computer: e.computer.clone(), channel: e.channel.clone(),
+        event_id: e.id.clone(), record_id: e.record.clone(), fields,
+    }
+}

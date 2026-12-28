@@ -1,0 +1,23 @@
+title: Run key points at a user-writable folder
+id: 5a0d8c1e-3f0e-4c35-9a53-6a1f3c0c7b04
+status: experimental
+description: Malware often survives a reboot by adding itself to a Run key from a folder any user can write to.
+author: Sector 0 Cyber
+logsource:
+  product: windows
+  category: registry_set
+detection:
+  key:
+    TargetObject|contains: '\Software\Microsoft\Windows\CurrentVersion\Run'
+  place:
+    Details|contains:
+      - '\AppData\Local\Temp\'
+      - '\Users\Public\'
+      - '\Windows\Temp\'
+  condition: key and place
+falsepositives:
+  - Installers that finish after a reboot
+level: medium
+tags:
+  - attack.persistence
+  - attack.t1547.001

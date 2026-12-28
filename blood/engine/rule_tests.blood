@@ -1,0 +1,123 @@
+/// Whole rules against whole events, in memory.
+namespace sigma
+
+priv fn rule_text(source: str, detection: str) -> str {
+    "title: T\nid: x\nlevel: high\nlogsource: {$source}\ndetection:\n$detection\n"
+}
+
+/// Loads one rule and runs it on one JSON event.
+priv fn fires(source: str, detection: str, event: str) -> bool fails { std.json.Bad } {
+    let set = RuleSet.new()
+    set.add("t.yml", rule_text(source, detection))
+    assert set.skipped.len() == 0
+    assert set.rules.len() == 1
+    let doc = std.json.Doc.parse(event)?
+    let .Some(e) = Event.read(doc.root(), set.fields) else { return false }
+    set.rules[0].fires(e)
+}
+
+/// Why a rule is refused, or "" when it loads.
+priv fn refusal(source: str, detection: str) -> str {
+    let set = RuleSet.new()
+    set.add("t.yml", rule_text(source, detection))
+    if set.skipped.len() == 1 { set.skipped[0].why.clone() } else { "" }
+}
+
+priv const PROC: str = "product: windows, category: process_creation"
+priv const DUMP: str = r#"{"Event":{"System":{"EventID":1,"Channel":"Microsoft-Windows-Sysmon/Operational","Computer":"PC"},"EventData":{"Image":"C:\\Windows\\cmd.exe","CommandLine":"cmd /c whoami","ProcessId":4242,"Note":""}}}"#
+
+test "fields in one mapping must all match; a list needs one" {
+    assert fires(PROC, "  s:\n    Image|endswith: '\\cmd.exe'\n    CommandLine|contains: whoami\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s:\n    Image|endswith: '\\cmd.exe'\n    CommandLine|contains: ipconfig\n  condition: s", DUMP)?
+    assert fires(PROC, "  s:\n    CommandLine|contains: [ipconfig, whoami]\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s:\n    CommandLine|contains|all: [ipconfig, whoami]\n  condition: s", DUMP)?
+    assert fires(PROC, "  s:\n    CommandLine|contains|all: ['/c', whoami]\n  condition: s", DUMP)?
+}
+
+test "a list of mappings needs one of them" {
+    assert fires(PROC, "  s:\n    - Image: nope\n    - CommandLine|contains: whoami\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s:\n    - Image: nope\n    - CommandLine: nope\n  condition: s", DUMP)?
+}
+
+test "keywords search every value, even fields no rule names" {
+    assert fires("product: windows", "  k: [WHOAMI]\n  condition: k", DUMP)?
+    assert fires("product: windows", "  k: ['4242']\n  condition: k", DUMP)?
+    assert !fires("product: windows", "  k: [mimikatz]\n  condition: k", DUMP)?
+}
+
+test "numbers, null, exists and missing fields" {
+    assert fires(PROC, "  s: {ProcessId: 4242}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {ProcessId|gte: 4242}\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s: {ProcessId|gt: 4242}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {ParentImage: null}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {Note: null}\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s: {Image: null}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {ParentImage|exists: false, Image|exists: true}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {ParentImage|contains: x}\n  condition: not s", DUMP)?
+}
+
+test "regular expressions search, and keep case unless told" {
+    assert fires(PROC, "  s: {CommandLine|re: 'who(am|is)i?$'}\n  condition: s", DUMP)?
+    assert !fires(PROC, "  s: {CommandLine|re: 'WHOAMI'}\n  condition: s", DUMP)?
+    assert fires(PROC, "  s: {CommandLine|re|i: 'WHOAMI'}\n  condition: s", DUMP)?
+}
+
+test "rules only see their own log source" {
+    let detection = "  s: {CommandLine|contains: whoami}\n  condition: s"
+    assert !fires("product: windows, category: network_connection", detection, DUMP)?
+    assert !fires("product: windows, service: security", detection, DUMP)?
+    assert fires("product: windows, service: sysmon", detection, DUMP)?
+}
+
+test "Security 4688 answers to the Sysmon field names" {
+    let event = r#"{"Event":{"System":{"EventID":4688,"Channel":"Security"},"EventData":{"NewProcessName":"C:\\cmd.exe","ParentProcessName":"C:\\winword.exe"}}}"#
+    let set = RuleSet.new()
+    set.add("t.yml", rule_text(PROC, "  s: {Image|endswith: '\\cmd.exe', ParentImage|endswith: '\\winword.exe'}\n  condition: s"))
+    let doc = std.json.Doc.parse(event)?
+    let .Some(e) = Event.read(doc.root(), set.fields) else { return }
+    assert set.rules[0].fires(e)
+}
+
+test "without a channel, the provider decides" {
+    let detection = "  s: {CommandLine|contains: whoami}\n  condition: s"
+    assert !fires(PROC, detection, r##"{"Event":{"System":{"Provider":{"#attributes":{"Name":"Microsoft-Windows-RPC"}},"EventID":1,"Channel":null},"EventData":{"CommandLine":"whoami"}}}"##)?
+    assert fires(PROC, detection, r##"{"Event":{"System":{"Provider":{"#attributes":{"Name":"Microsoft-Windows-Sysmon"}},"EventID":1,"Channel":null},"EventData":{"CommandLine":"whoami"}}}"##)?
+}
+
+test "Winlogbeat and flat layouts" {
+    let detection = "  s: {CommandLine|contains: whoami}\n  condition: s"
+    assert fires(PROC, detection, r#"{"@timestamp":"t","winlog":{"channel":"Microsoft-Windows-Sysmon/Operational","event_id":"1","event_data":{"CommandLine":"whoami"}}}"#)?
+    assert fires(PROC, detection, r#"{"Channel":"Microsoft-Windows-Sysmon/Operational","EventID":1,"CommandLine":"whoami"}"#)?
+    assert fires(PROC, detection, r#"{"EventID":1,"CommandLine":"whoami"}"#)?
+}
+
+test "what can't be run faithfully is refused with a reason" {
+    assert refusal(PROC, "  s: {CommandLine|base64offset|contains: x}\n  condition: s").contains("base64offset")
+    assert refusal(PROC, "  s: {CommandLine|re: '(unclosed'}\n  condition: s").contains("regular expression")
+    assert refusal("product: linux", "  s: {a: b}\n  condition: s").contains("not Windows")
+    assert refusal("product: windows, category: made_up", "  s: {a: b}\n  condition: s").contains("made_up")
+    assert refusal(PROC, "  s: {a: b}\n  condition: s | count() > 3").contains("aggregation")
+    assert refusal(PROC, "  s: {a: b}").contains("condition")
+    assert refusal(PROC, "  s: {a: b, a: c}\n  condition: s").len() > 0
+}
+
+test "UTF-16 and byte-order marks" {
+    let wide: Vec<u8> = [0xFF, 0xFE]
+    for b in std.bytes.of_str("{\"a\":1}") {
+        wide.push(b)
+        wide.push(0)
+    }
+    assert decode(wide) == "{\"a\":1}"
+    assert decode([0xEF, 0xBB, 0xBF, '{', '}']) == "{}"
+}
+
+test "a whole hunt" {
+    let rules = "a.yml\0${rule_text(PROC, "  s: {CommandLine|contains: whoami}\n  condition: s")}\0b.yml\0not: a rule\0"
+    let h = Hunt.new(load(rules), 0)
+    let hits: u64 = 0
+    for json in events_in("$DUMP\nnot json\n\n[1]\n$DUMP\r\n") { hits += h.event(json).len() }
+    let s = h.summary()
+    assert hits == 2 && s.hits == 2 && s.events == 2 && s.unreadable == 2 && s.rules == 1
+    assert s.fired[0].hits == 2 && s.skipped[0].file == "b.yml"
+    assert events_in("[$DUMP, $DUMP]").len() == 2
+}

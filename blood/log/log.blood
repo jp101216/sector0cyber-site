@@ -1,0 +1,46 @@
+/// The event log tool, as the page sees it.
+namespace log
+
+extern service Page {
+    /// Hands the page a piece of text. The bytes are only good during the call.
+    fn emit(bytes: [u8]) = "s0_emit"
+}
+
+/// One event's hits, or the closing totals. The page gets one JSON object per line.
+priv fn hunt(input: [u8], rules: [u8], least: u64) needs { Page } {
+    let h = sigma.Hunt.new(sigma.load(std.text.from_utf8_lossy(rules)), least)
+    if evtx.is_log(input) {
+        let log = evtx.Log.new()
+        while log.next(input) is .Some(record) {
+            match record {
+                .Ok(json) => show(h.event(json)),
+                .Err(_) => h.unread(),
+            }
+        }
+    } else {
+        let events = sigma.events_in(sigma.decode(input))
+        for json in events { show(h.event(json)) }
+    }
+    Page.emit("${std.json.encode(h.summary())}\n")
+}
+
+priv fn show(hits: Vec<sigma.Hit>) needs { Page } {
+    for hit in hits { Page.emit("${std.json.encode(hit)}\n") }
+}
+
+/// Every readable record as a line of JSON.
+priv fn export_events(input: [u8]) needs { Page } {
+    let log = evtx.Log.new()
+    while log.next(input) is .Some(record) {
+        if record is .Ok(json) { Page.emit("$json\n") }
+    }
+}
+
+/// Works on an event log: 0 hunts it with `rules` at level `least` and up, 1 turns it into JSON
+/// lines.
+@export("s0_log")
+pub fn run(job: u32, input: [u8], rules: [u8], least: u32) {
+    provide { Page } {
+        if job == 0 { hunt(input, rules, least.to_u64()) } else { export_events(input) }
+    }
+}

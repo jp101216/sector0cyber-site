@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- connect-src 'none' backs the promise on this page: scripts can't open a connection, even to this site -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Browser tools | Sector 0 Cyber</title>
+<meta name="description" content="Pull indicators out of a report, defang links, and hunt through Windows event logs with Sigma rules. Everything runs in your browser.">
+<meta name="theme-color" content="#05080A">
+<link rel="canonical" href="https://sector0cyber.com/tools/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sector 0 Cyber">
+<meta property="og:title" content="Browser tools for defenders">
+<meta property="og:description" content="Extract and defang indicators, and hunt Windows event logs with Sigma rules. Nothing leaves your browser.">
+<meta property="og:url" content="https://sector0cyber.com/tools/">
+<meta property="og:image" content="https://sector0cyber.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Sector 0 Cyber logo with the line Owned before boot">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon.png" type="image/png" sizes="96x96">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="preload" href="../fonts/chakra-petch-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="tools.css">
+<script src="text-engine.js" defer></script>
+<script src="tools.js" defer></script>
+</head>
+<body>
+<main class="bench">
+  <header class="top">
+    <a class="home" href="../" aria-label="Sector 0 Cyber home"><span aria-hidden="true">SECTOR<svg class="zero" viewBox="164 92 272 416" focusable="false"><defs><mask id="cutt" maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="600"><rect width="600" height="600" fill="#fff"/><line x1="150" y1="532" x2="450" y2="68" stroke="#000" stroke-width="50"/></mask></defs><path d="M254,115 L346,115 L410,179 L410,421 L346,485 L254,485 L190,421 L190,179 Z" fill="none" stroke="#2BFF88" stroke-width="46" mask="url(#cutt)"/><line x1="172" y1="499" x2="428" y2="101" stroke="#fff" stroke-width="18"/></svg></span></a>
+    <h1>Browser tools</h1>
+    <p class="lede">Paste a report or drop in an event log. Everything is worked out in this tab. Nothing is uploaded.</p>
+  </header>
+
+  <div class="switch" role="tablist" aria-label="Tools">
+    <button type="button" role="tab" id="tab-indicators" aria-controls="indicators" aria-selected="true">Indicators</button>
+    <button type="button" role="tab" id="tab-logs" aria-controls="logs" aria-selected="false" tabindex="-1">Event logs</button>
+  </div>
+  <noscript><p class="notice">These tools need JavaScript. The rest of the site doesn’t.</p></noscript>
+
+  <section class="tool" id="indicators" role="tabpanel" aria-labelledby="tab-indicators">
+    <div class="give">
+      <label for="text">Report, email or log text</label>
+      <textarea id="text" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Paste anything. Defanged links like hxxps://bad[.]site are read too."></textarea>
+      <div class="actions">
+        <label class="button">Open a file<input type="file" id="text-file"></label>
+        <button type="button" id="text-sample">Try a sample</button>
+        <button type="button" id="text-clear" hidden>Clear</button>
+      </div>
+    </div>
+    <div class="get">
+      <div class="views" role="group" aria-label="Show">
+        <button type="button" data-view="list" aria-pressed="true">List</button>
+        <button type="button" data-view="defang" aria-pressed="false">Defanged text</button>
+        <button type="button" data-view="refang" aria-pressed="false">Refanged text</button>
+      </div>
+      <p class="status" id="text-status" role="status">Seven kinds of indicator, each listed once.</p>
+      <div id="list">
+        <div class="options" id="list-options" hidden>
+          <label><input type="checkbox" id="safe" checked> Defang</label>
+          <label id="extra-label" hidden><input type="checkbox" id="extra"> <span></span></label>
+          <span class="spacer"></span>
+          <button type="button" id="copy-all">Copy all</button>
+          <button type="button" id="save-csv">Download CSV</button>
+        </div>
+        <div class="kinds">
+          <section class="kind" data-kind="address">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M7.9,-4.4 A9,9 0 0 1 9,0.8"/></svg>
+              <span>Addresses</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="domain">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M8.7,2.5 A9,9 0 0 1 5.8,6.9"/></svg>
+              <span>Domains</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="url">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M4.4,7.9 A9,9 0 0 1 -0.8,9"/></svg>
+              <span>URLs</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="email">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M-2.5,8.7 A9,9 0 0 1 -6.9,5.8"/></svg>
+              <span>Emails</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="hash">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M-7.9,4.4 A9,9 0 0 1 -9,-0.8"/></svg>
+              <span>File hashes</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="cve">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9"/></svg>
+              <span>CVEs</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+          <section class="kind" data-kind="technique">
+            <h2>
+              <svg class="pip" viewBox="-12 -12 24 24" aria-hidden="true"><path class="ring" d="M2.5,-8.7 A9,9 0 0 1 6.9,-5.8 M7.9,-4.4 A9,9 0 0 1 9,0.8 M8.7,2.5 A9,9 0 0 1 5.8,6.9 M4.4,7.9 A9,9 0 0 1 -0.8,9 M-2.5,8.7 A9,9 0 0 1 -6.9,5.8 M-7.9,4.4 A9,9 0 0 1 -9,-0.8 M-8.7,-2.5 A9,9 0 0 1 -5.8,-6.9 M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/><path class="on" d="M-4.4,-7.9 A9,9 0 0 1 0.8,-9"/></svg>
+              <span>ATT&amp;CK techniques</span> <span class="count">0</span>
+              <button type="button" class="copy" hidden>Copy</button>
+            </h2>
+            <ul></ul>
+          </section>
+        </div>
+      </div>
+      <div id="rewritten" hidden>
+        <textarea id="rewritten-text" readonly spellcheck="false" aria-label="Rewritten text"></textarea>
+        <div class="actions"><button type="button" id="copy-rewritten">Copy text</button></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="tool" id="logs" role="tabpanel" aria-labelledby="tab-logs" hidden>
+    <div class="give">
+      <div class="drop" id="drop">
+        <p class="drop-title">Drop Windows event logs here</p>
+        <p>.evtx files, or events exported as JSON</p>
+        <div class="actions">
+          <label class="button">Choose files<input type="file" id="log-file" multiple accept=".evtx,.json,.jsonl,.ndjson,.txt"></label>
+          <button type="button" id="log-sample">Try a sample</button>
+        </div>
+      </div>
+      <p class="hint">On Windows, open Event Viewer, right-click a log and choose Save All Events As.</p>
+      <h2>Rules</h2>
+      <label class="check"><input type="checkbox" id="starter" checked> Five starter rules</label>
+      <ul class="rule-files" id="rule-files"></ul>
+      <div class="actions">
+        <label class="button">Add Sigma rules<input type="file" id="rule-file" multiple accept=".yml,.yaml"></label>
+        <label class="button folder">Add a folder<input type="file" id="rule-folder" webkitdirectory></label>
+      </div>
+      <label class="level" for="least">Show hits from
+        <select id="least">
+          <option value="0">informational and up</option>
+          <option value="1" selected>low and up</option>
+          <option value="2">medium and up</option>
+          <option value="3">high and up</option>
+          <option value="4">critical only</option>
+        </select>
+      </label>
+    </div>
+    <div class="get">
+      <p class="status" id="log-status" role="status">Hits show up here, grouped by rule.</p>
+      <progress id="progress" max="1" value="0" hidden aria-label="Reading"></progress>
+      <div class="options" id="log-options" hidden>
+        <button type="button" id="stop" hidden>Stop</button>
+        <button type="button" id="save-hits" hidden>Download hits</button>
+        <button type="button" id="save-events" hidden>Download events as JSON lines</button>
+      </div>
+      <div id="hits"></div>
+      <details class="skipped" id="skipped" hidden><summary></summary><ul></ul></details>
+    </div>
+  </section>
+
+  <section class="proof">
+    <h2>Check it yourself</h2>
+    <div>
+      <p>This page’s security policy says <code>connect-src 'none'</code>, so your browser stops its scripts from opening a connection to any server. Once a tool has loaded, turn off your network and it still works.</p>
+      <p>The engines are written in <a href="https://blood-lang.org">Blood</a> and compiled to WebAssembly. <a href="https://github.com/jp101216/sector0cyber-site/tree/main/blood">Read the source</a>, or see the <a href="licenses.txt">open source licenses</a>.</p>
+      <p>Blood is brand new and still pre-alpha. Use the results as a head start, and confirm anything that matters with a second tool.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div>
+    <p>This page sets no cookies and stores nothing. Reload it and your data is gone.</p>
+  </div>
+  <p class="sig" title="The two bytes that end a boot sector">55 AA</p>
+</footer>
+</body>
+</html>

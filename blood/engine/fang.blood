@@ -1,0 +1,115 @@
+/// Undoes the ways people break links on purpose: `hxxp`, `[.]`, `(dot)`, `[@]`, `[:]`.
+namespace ioc
+
+/// Text with its links whole again. `marks` holds the places in `text` that had been broken,
+/// in order, so a name someone defanged isn't mistaken for a file name.
+pub struct Whole {
+    pub text: str,
+    pub marks: Vec<u64>,
+}
+
+priv fn is_alnum(b: u8) -> bool { std.text.is_ascii_alnum(b) }
+
+priv fn byte_at(s: [u8], i: u64) -> u8 { if i < s.len { s[i] } else { 0 } }
+
+priv fn lower_at(s: [u8], i: u64) -> u8 { std.text.ascii_lower(byte_at(s, i)) }
+
+/// Whether `word` (lowercase) starts at `i`, ignoring case.
+priv fn at_word(s: [u8], i: u64, word: str) -> bool {
+    if i + word.len() > s.len { return false }
+    for k in 0..word.len() {
+        if std.text.ascii_lower(s[i + k]) != word.byte(k) { return false }
+    }
+    true
+}
+
+/// What a bracketed piece stands for.
+priv struct Piece {
+    /// Where it ends, past the closing bracket.
+    priv end: u64,
+    priv means: str,
+    /// Spelled out, as in `[dot]`, so it may have spaces round it.
+    priv spelled: bool,
+}
+
+priv fn piece_at(s: [u8], i: u64) -> Option<Piece> {
+    let open = byte_at(s, i)
+    let close: u8 = if open == '[' { ']' } else if open == '(' { ')' } else if open == '{' { '}' } else { return .None }
+    for form in [".", ":", "://", "@", "/", "dot", "at"] {
+        let end = i + 1 + form.len()
+        if at_word(s, i + 1, form) && byte_at(s, end) == close {
+            let spelled = form.len() > 1 && form != "://"
+            // `f(/)` and `(:)` are ordinary writing; only square brackets make those a link.
+            if open != '[' && (form == "/" || form == ":") { return .None }
+            let means = if form == "dot" { "." } else if form == "at" { "@" } else { form.clone() }
+            return .Some(Piece { end: end + 1, means, spelled })
+        }
+    }
+    .None
+}
+
+/// Length of a disguised `http` at `i` (`hxxp`, `hXXp`, `h**p`), or 0.
+priv fn masked_http(s: [u8], i: u64) -> u64 {
+    if i > 0 && is_alnum(s[i - 1]) { return 0 }
+    if lower_at(s, i) != 'h' || lower_at(s, i + 3) != 'p' { return 0 }
+    let a = lower_at(s, i + 1)
+    let b = lower_at(s, i + 2)
+    let masked = (a == 'x' || a == '*' || a == 't') && (b == 'x' || b == '*' || b == 't') && !(a == 't' && b == 't')
+    if !masked { return 0 }
+    let n: u64 = if lower_at(s, i + 4) == 's' { 5 } else { 4 }
+    let next = byte_at(s, i + n)
+    if next == ':' || (next == '[' && byte_at(s, i + n + 1) == ':') { n } else { 0 }
+}
+
+pub fn refang(text: str) -> Whole {
+    let s: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(s.len)
+    let marks: Vec<u64> = []
+    let i: u64 = 0
+    while i < s.len {
+        let b = s[i]
+        if b == '[' || b == '(' || b == '{' {
+            if piece_at(s, i) is .Some(p) {
+                let end = p.end
+                let before = out.len()
+                // `evil [dot] com` closes up; `look (at) this` is left alone.
+                let spaced = p.spelled && open_square(b)
+                if spaced && before > 1 && out.view_of()[before - 1] == ' ' && is_alnum(out.view_of()[before - 2]) && is_alnum(byte_at(s, end + 1)) && byte_at(s, end) == ' ' {
+                    out.truncate(before - 1)
+                    end += 1
+                }
+                // `[:][:]1` is the start of `::1`, with nothing in front of it.
+                let leads = p.means == ":" && at_word(s, end, "[:]")
+                let joins = (leads || (out.len() > 0 && joinable(out.view_of()[out.len() - 1]))) && (joinable(byte_at(s, end)) || byte_at(s, end) == '/' || byte_at(s, end) == '[')
+                if joins {
+                    marks.push(out.len())
+                    out.push_str(p.means)
+                    i = end
+                    continue
+                }
+                if out.len() < before { out.push_byte(' ') }
+            }
+        } else if b == 'h' || b == 'H' {
+            let n = masked_http(s, i)
+            if n > 0 {
+                marks.push(out.len())
+                out.push_str(if n == 5 { "https" } else { "http" })
+                i += n
+                continue
+            }
+        } else if (b == 'f' || b == 'F') && at_word(s, i, "fxp") && (i == 0 || !is_alnum(s[i - 1])) && (byte_at(s, i + 3) == ':' || (byte_at(s, i + 3) == '[' && byte_at(s, i + 4) == ':')) {
+            marks.push(out.len())
+            out.push_str("ftp")
+            i += 3
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    Whole { text: std.bytes.Bytes.into_str_lossy(move out), marks }
+}
+
+priv fn open_square(b: u8) -> bool { b == '[' || b == '{' }
+
+/// Bytes that can sit next to a broken piece: letters, digits, other scripts, and `:` in IPv6.
+priv fn joinable(b: u8) -> bool { is_alnum(b) || b >= 128 || b == '-' || b == '_' || b == ':' || b == ']' }

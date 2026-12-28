@@ -1,0 +1,39 @@
+/// Splits exported events, JSON lines or one JSON array, into one JSON text per event.
+namespace sigma
+
+/// Event text as UTF-8. Windows PowerShell writes UTF-16 when output is redirected with `>`.
+pub fn decode(b: [u8]) -> str {
+    if b.len >= 2 && b[0] == 0xFF && b[1] == 0xFE {
+        let units: Vec<u16> = Vec.with_capacity(b.len / 2)
+        let i: u64 = 2
+        while i + 1 < b.len {
+            units.push(b[i].to_u16() + b[i + 1].to_u16() * 256)
+            i += 2
+        }
+        return std.utf16.utf16_to_utf8_lossy(units)
+    }
+    if b.len >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { return std.text.from_utf8_lossy(b[3..b.len]) }
+    std.text.from_utf8_lossy(b)
+}
+
+/// One event per line, or per element when the whole text is a JSON array.
+pub fn events_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if std.text.trim_start_view(text).starts_with("[") {
+        let doc = std.json.Doc.new()
+        if (try { doc.parse_into(text)? }) is .Ok(_) {
+            let root = doc.root()
+            let it = root.elems()
+            while it.next(root) is .Some(item) { out.push(std.text.from_utf8_lossy(item.raw_bytes())) }
+            return out
+        }
+    }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let row = std.text.trim_view(text[at..end])
+        if row.len() > 0 { out.push(row.to_owned()) }
+        at = end + 1
+    }
+    out
+}

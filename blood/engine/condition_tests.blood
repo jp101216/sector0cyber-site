@@ -1,0 +1,54 @@
+/// Condition lines: precedence, groups and refusals.
+namespace sigma
+
+/// Evaluates `text` with selections `a`, `b`, `c` set as given.
+priv fn eval(text: str, a: bool, b: bool, c: bool) -> bool fails { BadRule } {
+    let on = [a, b, c]
+    let stack: Vec<bool> = []
+    for op in compile_condition(text, ["sel_a", "sel_b", "other"])? {
+        match op {
+            .Sel(index) => stack.push(on[index]),
+            .Not => { let x = stack.pop() ?? false; stack.push(!x) }
+            .And => { let y = stack.pop() ?? false; let x = stack.pop() ?? false; stack.push(x && y) }
+            .Or => { let y = stack.pop() ?? false; let x = stack.pop() ?? false; stack.push(x || y) }
+        }
+    }
+    assert stack.len() == 1
+    stack[0]
+}
+
+test "not, then and, then or" {
+    for n in 0..8 {
+        let a = n % 2 == 1
+        let b = (n / 2) % 2 == 1
+        let c = n / 4 == 1
+        assert eval("sel_a or sel_b and not other", a, b, c)? == (a || (b && !c))
+        assert eval("(sel_a or sel_b) and not other", a, b, c)? == ((a || b) && !c)
+        assert eval("not sel_a and sel_b", a, b, c)? == (!a && b)
+        assert eval("1 of sel_* and other", a, b, c)? == ((a || b) && c)
+        assert eval("all of sel_* or other", a, b, c)? == ((a && b) || c)
+        assert eval("not 1 of them", a, b, c)? == !(a || b || c)
+        assert eval("ALL OF them", a, b, c)? == (a && b && c)
+    }
+}
+
+test "selection names in any script" {
+    assert compile_condition("sélection and (выбор)", ["sélection", "выбор"])? == [Op.Sel { index: 0 }, Op.Sel { index: 1 }, Op.And]
+}
+
+test "bad conditions are refused, not guessed" {
+    for text in ["", "sel_a and", "missing", "(sel_a", "sel_a)", "sel_a sel_b", "1 of nope*", "1 of", "sel_a | count() > 5", "not"] {
+        let got = try { compile_condition(text, ["sel_a", "sel_b"])? }
+        assert got is .Err(_)
+    }
+}
+
+test "deep nesting is refused instead of overflowing the stack" {
+    let text = ""
+    for _ in 0..100000 { text.push("(") }
+    assert (try { compile_condition(text, ["a"])? }) is .Err(_)
+    let nots = ""
+    for _ in 0..100000 { nots.push("not ") }
+    nots.push("a")
+    assert (try { compile_condition(nots, ["a"])? }) is .Err(_)
+}

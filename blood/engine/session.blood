@@ -1,0 +1,89 @@
+/// A whole hunt: rules and a log in, hits and totals out.
+namespace sigma
+
+@derive(std.Json)
+pub struct SkippedRule { pub file: str, pub title: str, pub why: str }
+
+/// How often one rule fired.
+@derive(std.Json)
+pub struct RuleCount { pub title: str, pub level: str, pub hits: u64 }
+
+/// What the page shows once a log has been read.
+@derive(std.Json)
+pub struct Summary {
+    pub events: u64,
+    pub unreadable: u64,
+    pub hits: u64,
+    pub rules: u64,
+    pub fired: Vec<RuleCount>,
+    pub skipped: Vec<SkippedRule>,
+}
+
+/// Loads rule files sent as `name NUL text NUL name NUL text ...`, which one broken file can't spoil.
+pub fn load(blob: str) -> RuleSet {
+    let set = RuleSet.new()
+    let parts = blob.split("\0")
+    let k: u64 = 0
+    while k + 1 < parts.len() {
+        set.add(parts[k], parts[k + 1])
+        k += 2
+    }
+    set
+}
+
+/// One hunt in progress.
+pub struct Hunt {
+    priv set: RuleSet,
+    priv least: u64,
+    priv counts: Vec<u64>,
+    priv events: u64,
+    priv unreadable: u64,
+    priv hits: u64,
+}
+
+/// Hits described in full. Past this many, only the totals grow.
+priv const MAX_SHOWN: u64 = 2000
+
+pub fn Hunt.new(move set: RuleSet, least: u64) -> Hunt {
+    let counts = Vec.filled<u64>(set.rules.len(), 0)
+    Hunt { set, least, counts, events: 0, unreadable: 0, hits: 0 }
+}
+
+/// Counts a record that couldn't be decoded.
+pub fn Hunt.unread(mut h: Hunt) { h.unreadable += 1 }
+
+/// Runs every rule on one event, written as JSON.
+pub fn Hunt.event(mut h: Hunt, json: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let doc = std.json.Doc.parse(json) catch {
+        std.json.Bad { .. } => {
+            h.unreadable += 1
+            return out
+        }
+    }
+    let .Some(e) = Event.read(doc.root(), h.set.fields) else {
+        h.unreadable += 1
+        return out
+    }
+    h.events += 1
+    for k in 0..h.set.rules.len() {
+        if h.set.rules[k].level.rank() >= h.least && h.set.rules[k].fires(e) {
+            h.counts[k] += 1
+            h.hits += 1
+            if h.hits <= MAX_SHOWN { out.push(Hit.of(h.set.rules[k], e, h.set.fields.names)) }
+        }
+    }
+    out
+}
+
+pub fn Hunt.summary(h: Hunt) -> Summary {
+    let fired: Vec<RuleCount> = []
+    for k in 0..h.set.rules.len() {
+        if h.counts[k] > 0 {
+            fired.push(RuleCount { title: h.set.rules[k].title.clone(), level: h.set.rules[k].level.name(), hits: h.counts[k] })
+        }
+    }
+    let skipped: Vec<SkippedRule> = []
+    for s in h.set.skipped { skipped.push(SkippedRule { file: s.path.clone(), title: s.title.clone(), why: s.why.clone() }) }
+    Summary { events: h.events, unreadable: h.unreadable, hits: h.hits, rules: h.set.rules.len(), fired, skipped }
+}

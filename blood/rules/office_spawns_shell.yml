@@ -1,0 +1,30 @@
+title: Office application starts a shell or script host
+id: 5a0d8c1e-3f0e-4c35-9a53-6a1f3c0c7b01
+status: experimental
+description: A document that starts a command shell is a common first step after a phishing email.
+author: Sector 0 Cyber
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  parent:
+    ParentImage|endswith:
+      - '\winword.exe'
+      - '\excel.exe'
+      - '\powerpnt.exe'
+      - '\outlook.exe'
+  child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\wscript.exe'
+      - '\cscript.exe'
+      - '\mshta.exe'
+  condition: parent and child
+falsepositives:
+  - Add-ins and macros the business relies on
+level: high
+tags:
+  - attack.execution
+  - attack.t1204.002

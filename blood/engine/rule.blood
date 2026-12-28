@@ -1,0 +1,301 @@
+/// Sigma rules: YAML in, compiled checks out. A rule this tool can't run faithfully is refused
+/// with a reason, never loaded half-working.
+namespace sigma
+
+/// Sigma severity, lowest first.
+@derive(Copy, Eq, Show)
+pub enum Level { Informational, Low, Medium, High, Critical }
+
+pub fn Level.rank(l: Level) -> u64 {
+    match l { .Informational => 0, .Low => 1, .Medium => 2, .High => 3, .Critical => 4 }
+}
+
+pub fn Level.name(l: Level) -> str {
+    match l { .Informational => "informational", .Low => "low", .Medium => "medium", .High => "high", .Critical => "critical" }
+}
+
+pub fn Level.from_name(name: str) -> Option<Level> {
+    let s = std.text.lower(name)
+    if s == "informational" || s == "info" { return .Some(.Informational) }
+    if s == "low" { return .Some(.Low) }
+    if s == "medium" { return .Some(.Medium) }
+    if s == "high" { return .Some(.High) }
+    if s == "critical" { return .Some(.Critical) }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum CheckKind { Text, Regex, Empty, Present, Absent, Less, LessEq, Greater, GreaterEq }
+
+/// One value to compare with a field. `kind` says which of the other fields matter.
+pub struct Check {
+    pub kind: CheckKind,
+    pub pattern: Pattern,
+    /// Position in the rule's `regexes`.
+    pub regex: u64,
+    pub number: i64,
+}
+
+/// One line of a selection: a field and the values it may (or, with `every`, must) match.
+pub struct FieldTest {
+    pub slot: u64,
+    /// A keyword: look in every field.
+    pub anywhere: bool,
+    pub every: bool,
+    pub checks: Vec<Check>,
+}
+
+/// Lines that must all match.
+pub struct Group { pub tests: Vec<FieldTest> }
+
+/// A named selection: any one group is enough.
+pub struct Selection {
+    pub name: str,
+    pub groups: Vec<Group>,
+}
+
+pub struct Rule {
+    pub path: str,
+    pub id: str,
+    pub title: str,
+    pub level: Level,
+    pub tags: Vec<str>,
+    pub routes: Vec<Route>,
+    pub selections: Vec<Selection>,
+    pub regexes: Vec<regex.Pike>,
+    pub ops: Vec<Op>,
+}
+
+/// A rule that wasn't loaded.
+pub struct Skipped {
+    pub path: str,
+    pub title: str,
+    pub why: str,
+}
+
+pub struct RuleSet {
+    pub rules: Vec<Rule>,
+    pub skipped: Vec<Skipped>,
+    pub fields: Fields,
+}
+
+pub fn RuleSet.new() -> RuleSet { RuleSet { rules: [], skipped: [], fields: Fields.new() } }
+
+priv struct Modifiers {
+    priv place: Place,
+    priv every: bool,
+    priv cased: bool,
+    priv windash: bool,
+    priv exists: bool,
+    priv compare: Option<CheckKind>,
+    priv regex: bool,
+    priv flags: str,
+}
+
+priv fn modifiers_of(parts: Vec<str>) -> Modifiers fails { BadRule } {
+    let m = Modifiers { place: .Whole, every: false, cased: false, windash: false, exists: false, compare: .None, regex: false, flags: "" }
+    for k in 1..parts.len() {
+        let p = parts[k].clone()
+        if p == "contains" {
+            m.place = .Anywhere
+        } else if p == "startswith" {
+            m.place = .Start
+        } else if p == "endswith" {
+            m.place = .End
+        } else if p == "all" {
+            m.every = true
+        } else if p == "cased" {
+            m.cased = true
+        } else if p == "windash" {
+            m.windash = true
+        } else if p == "exists" {
+            m.exists = true
+        } else if p == "re" {
+            m.regex = true
+        } else if m.regex && (p == "i" || p == "m" || p == "s") {
+            m.flags.push(p)
+        } else if p == "lt" {
+            m.compare = .Some(.Less)
+        } else if p == "lte" {
+            m.compare = .Some(.LessEq)
+        } else if p == "gt" {
+            m.compare = .Some(.Greater)
+        } else if p == "gte" {
+            m.compare = .Some(.GreaterEq)
+        } else {
+            fail BadRule { why: "modifier '$p' is not supported" }
+        }
+    }
+    m
+}
+
+/// The ordered engine: about half the download of the full one, and still linear in the text
+/// whatever the pattern. Classes such as `\\w` are ASCII.
+priv fn compile_regex(source: str) -> regex.Pike fails { regex.Refused } {
+    regex.pike_from_parsed(regex.parse_runtime_with_unicode(source, regex.ascii())?)?
+}
+
+priv fn plain(kind: CheckKind) -> Check { Check { kind, pattern: Pattern.none(), regex: 0, number: 0 } }
+
+priv fn check_of(doc: yaml.Doc, at: yaml.NodeId, m: Modifiers, mut regexes: Vec<regex.Pike>) -> Check fails { BadRule } {
+    let .Some(node) = doc.resolve(at) else { fail BadRule { why: "bad YAML alias" } }
+    if !(doc.kind(node) is .Scalar) { fail BadRule { why: "a field value is not plain text" } }
+    if doc.is_null(node) { return plain(.Empty) }
+    let text = doc.as_str(node) ?? ""
+    if m.exists {
+        let .Some(want) = doc.as_bool(node) else { fail BadRule { why: "'exists' needs true or false" } }
+        return plain(if want { .Present } else { .Absent })
+    }
+    if m.compare is .Some(kind) {
+        let .Some(number) = doc.as_i64(node) else { fail BadRule { why: "'$text' is not a whole number" } }
+        return Check { kind, pattern: Pattern.none(), regex: 0, number }
+    }
+    if m.regex {
+        let source = if m.flags.len() > 0 { "(?${m.flags})$text" } else { text.clone() }
+        let compiled = compile_regex(source) catch {
+            regex.Refused { why, .. } => fail BadRule { why: "regular expression refused: $why" },
+        }
+        regexes.push(compiled)
+        return Check { kind: .Regex, pattern: Pattern.none(), regex: regexes.len() - 1, number: 0 }
+    }
+    Check { kind: .Text, pattern: Pattern.compile(text, m.place, m.cased, m.windash), regex: 0, number: 0 }
+}
+
+/// Reads the value side of a line: one value, or a list of them.
+priv fn checks_of(doc: yaml.Doc, at: yaml.NodeId, m: Modifiers, mut regexes: Vec<regex.Pike>) -> Vec<Check> fails { BadRule } {
+    let .Some(node) = doc.resolve(at) else { fail BadRule { why: "bad YAML alias" } }
+    let out: Vec<Check> = []
+    if doc.kind(node) is .Seq {
+        let cur = doc.first_child(node)
+        while cur is .Some(item) {
+            out.push(check_of(doc, item, m, mut regexes)?)
+            cur = doc.next_child(node, item)
+        }
+        if out.len() == 0 { fail BadRule { why: "a field has an empty list" } }
+    } else {
+        out.push(check_of(doc, node, m, mut regexes)?)
+    }
+    out
+}
+
+/// One `{field: value, ...}` mapping.
+priv fn group_of(doc: yaml.Doc, map: yaml.NodeId, mut fields: Fields, mut regexes: Vec<regex.Pike>) -> Group fails { BadRule } {
+    let tests: Vec<FieldTest> = []
+    let cur = doc.first_child(map)
+    while cur is .Some(key) {
+        let .Some(value) = doc.next_child(map, key) else { fail BadRule { why: "a selection key has no value" } }
+        let parts = (doc.as_str(key) ?? "").split("|")
+        let m = modifiers_of(parts)?
+        let checks = checks_of(doc, value, m, mut regexes)?
+        let anywhere = parts[0].len() == 0
+        if anywhere { fields.keep_all = true }
+        let slot: u64 = if anywhere { 0 } else { fields.slot(parts[0]) }
+        tests.push(FieldTest { slot, anywhere, every: m.every, checks })
+        cur = doc.next_child(map, value)
+    }
+    if tests.len() == 0 { fail BadRule { why: "a selection is empty" } }
+    Group { tests }
+}
+
+priv fn selection_of(doc: yaml.Doc, at: yaml.NodeId, move name: str, mut fields: Fields, mut regexes: Vec<regex.Pike>) -> Selection fails { BadRule } {
+    let .Some(node) = doc.resolve(at) else { fail BadRule { why: "bad YAML alias" } }
+    let groups: Vec<Group> = []
+    if doc.kind(node) is .Map {
+        groups.push(group_of(doc, node, mut fields, mut regexes)?)
+        return Selection { name, groups }
+    }
+    if !(doc.kind(node) is .Seq) { fail BadRule { why: "selection '$name' is neither a mapping nor a list" } }
+    // A list holds mappings, keywords, or both; any one entry is enough.
+    let keywords: Vec<Check> = []
+    let words = modifiers_of(["", "contains"])?
+    let cur = doc.first_child(node)
+    while cur is .Some(item) {
+        if doc.kind(item) is .Map {
+            groups.push(group_of(doc, item, mut fields, mut regexes)?)
+        } else {
+            keywords.push(check_of(doc, item, words, mut regexes)?)
+        }
+        cur = doc.next_child(node, item)
+    }
+    if keywords.len() > 0 {
+        fields.keep_all = true
+        groups.push(Group { tests: [FieldTest { slot: 0, anywhere: true, every: false, checks: keywords }] })
+    }
+    if groups.len() == 0 { fail BadRule { why: "selection '$name' is empty" } }
+    Selection { name, groups }
+}
+
+priv fn text_of(doc: yaml.Doc, map: yaml.NodeId, key: str) -> str {
+    let .Some(at) = doc.get(map, key) else { return "" }
+    if doc.is_null(at) { return "" }
+    doc.as_str(at) ?? ""
+}
+
+priv fn rule_of(doc: yaml.Doc, root: yaml.NodeId, path: str, mut fields: Fields) -> Rule fails { BadRule } {
+    let .Some(detection) = doc.get(root, "detection") else { fail BadRule { why: "no detection block" } }
+    if !(doc.kind(detection) is .Map) { fail BadRule { why: "detection is not a mapping" } }
+    let .Some(condition) = doc.get(detection, "condition") else { fail BadRule { why: "no condition" } }
+    if !(doc.kind(condition) is .Scalar) { fail BadRule { why: "a list of conditions is not supported" } }
+    if doc.get(detection, "timeframe") is .Some(_) { fail BadRule { why: "timeframe is not supported" } }
+
+    let level_name = text_of(doc, root, "level")
+    let level: Level = if level_name.len() == 0 { .Medium } else {
+        Level.from_name(level_name) ?? fail BadRule { why: "unknown level '$level_name'" }
+    }
+    let where_from: Vec<Route> = if doc.get(root, "logsource") is .Some(ls) {
+        routes(text_of(doc, ls, "product"), text_of(doc, ls, "category"), text_of(doc, ls, "service"))?
+    } else {
+        []
+    }
+
+    let selections: Vec<Selection> = []
+    let names: Vec<str> = []
+    let regexes: Vec<regex.Pike> = []
+    let cur = doc.first_child(detection)
+    while cur is .Some(key) {
+        let .Some(value) = doc.next_child(detection, key) else { fail BadRule { why: "a detection key has no value" } }
+        let name = doc.as_str(key) ?? ""
+        if name != "condition" {
+            names.push(name.clone())
+            selections.push(selection_of(doc, value, name, mut fields, mut regexes)?)
+        }
+        cur = doc.next_child(detection, value)
+    }
+    let ops = compile_condition(doc.as_str(condition) ?? "", names)?
+
+    let tags: Vec<str> = []
+    if doc.get(root, "tags") is .Some(list) {
+        let tag = doc.first_child(list)
+        while tag is .Some(t) {
+            tags.push(doc.as_str(t) ?? "")
+            tag = doc.next_child(list, t)
+        }
+    }
+    let title = text_of(doc, root, "title")
+    Rule {
+        path: path.clone(), id: text_of(doc, root, "id"),
+        title: if title.len() > 0 { title } else { path.clone() },
+        level, tags, routes: where_from, selections, regexes, ops,
+    }
+}
+
+/// Loads every rule in one YAML file. Whatever can't be loaded goes to `skipped`.
+pub fn RuleSet.add(mut set: RuleSet, path: str, text: str) {
+    let doc = yaml.parse_all_with(text, yaml.Options { allow_duplicate_keys: false }) catch {
+        yaml.Error { line, msg, .. } => {
+            set.skipped.push(Skipped { path: path.clone(), title: "", why: "YAML line $line: $msg" })
+            return
+        }
+    }
+    for i in 0..doc.doc_count() {
+        if doc.doc_root(i) is .Some(root) {
+            let loaded = try { rule_of(doc, root, path, mut set.fields)? }
+            match move loaded {
+                .Ok(rule) => { set.rules.push(rule) }
+                .Err(bad) => {
+                    set.skipped.push(Skipped { path: path.clone(), title: text_of(doc, root, "title"), why: bad.why.clone() })
+                }
+            }
+        }
+    }
+}

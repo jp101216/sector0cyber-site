@@ -1,0 +1,25 @@
+title: PowerShell started with an encoded command
+id: 5a0d8c1e-3f0e-4c35-9a53-6a1f3c0c7b02
+status: experimental
+description: Encoded commands hide what a PowerShell command line does.
+author: Sector 0 Cyber
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  shell:
+    Image|endswith:
+      - '\powershell.exe'
+      - '\pwsh.exe'
+  encoded:
+    CommandLine|windash|contains:
+      - ' -enc '
+      - ' -ec '
+      - ' -encodedcommand '
+  condition: shell and encoded
+falsepositives:
+  - Management agents that wrap their scripts this way
+level: medium
+tags:
+  - attack.execution
+  - attack.t1059.001

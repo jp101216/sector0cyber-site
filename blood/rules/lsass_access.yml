@@ -1,0 +1,29 @@
+title: Process opens LSASS with memory-read access
+id: 5a0d8c1e-3f0e-4c35-9a53-6a1f3c0c7b03
+status: experimental
+description: Reading LSASS memory is how most credential dumpers work.
+author: Sector 0 Cyber
+logsource:
+  product: windows
+  category: process_access
+detection:
+  target:
+    TargetImage|endswith: '\lsass.exe'
+    GrantedAccess:
+      - '0x1010'
+      - '0x1038'
+      - '0x1410'
+      - '0x1438'
+      - '0x143a'
+      - '0x1fffff'
+  filter_windows:
+    SourceImage|startswith:
+      - 'C:\Program Files\Windows Defender\'
+      - 'C:\ProgramData\Microsoft\Windows Defender\'
+  condition: target and not 1 of filter_*
+falsepositives:
+  - Endpoint security products
+level: high
+tags:
+  - attack.credential-access
+  - attack.t1003.001

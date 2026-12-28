@@ -1,0 +1,112 @@
+/// The indicator tool: what it finds, what it leaves alone, and the round trip through defanging.
+namespace ioc
+
+/// Values of `kind` in `text`, with any note after a space.
+priv fn got(text: str, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in extract(text, Names.new()).items {
+        if item.kind == kind { out.push(if item.note.len() > 0 && kind != "hash" { "${item.value} ${item.note}" } else { item.value.clone() }) }
+    }
+    out
+}
+
+priv fn none(text: str) -> bool { extract(text, Names.new()).items.len() == 0 }
+
+test "addresses" {
+    assert got("from 8.8.8.8, 1.1.1[.]1 and 9[.]9[.]9[.]9:443.", "address") == ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+    assert got("10.0.0.5 192.168.1.1 172.20.0.1 172.32.0.1 100.64.1.1", "address") == ["10.0.0.5 private", "192.168.1.1 private", "172.20.0.1 private", "172.32.0.1", "100.64.1.1 private"]
+    assert got("block 45.9.148.0/24 now", "address") == ["45.9.148.0/24"]
+    assert got("2606:4700::1111 and [2001:db8::1] and ::1 fe80::1", "address") == ["2606:4700::1111", "2001:db8::1 private", "::1 private", "fe80::1 private"]
+    assert got("2606[:]4700[:][:]1111", "address") == ["2606:4700::1111"]
+}
+
+test "things that only look like addresses" {
+    assert none("build 10.0.17763.1 at 12:34:56 on aa:bb:cc:dd:ee:ff")
+    assert none("version 1.2.3.4.5, std::vec, a::b, 999.1.1.1, 1.2.3")
+}
+
+test "domains" {
+    assert got("evil.com, www.bad-site.co.uk and xn--80ak6aa92e.com.", "domain") == ["evil.com", "www.bad-site.co.uk", "xn--80ak6aa92e.com"]
+    assert got("c2.evil[.]top and evil(.)ru and bad{.}cn and worse[dot]xyz and spaced [dot] net", "domain") == ["c2.evil.top", "evil.ru", "bad.cn", "worse.xyz", "spaced.net"]
+    assert got("пример.рф and münchen.de", "domain") == ["пример.рф", "münchen.de"]
+    assert got("EVIL.COM evil.com", "domain") == ["evil.com"]
+    assert got("We saw evil.com.Then it stopped", "domain") == ["evil.com"]
+}
+
+test "file and field names are doubted, not hidden or trusted" {
+    assert got("ran setup.sh then process.name", "domain") == ["setup.sh file?", "process.name file?"]
+    assert got("ran setup[.]sh", "domain") == ["setup.sh"]
+    assert got("x.vercel.app bank.co.id", "domain") == ["x.vercel.app", "bank.co.id"]
+    assert none("cmd.exe kernel32.dll report.pdf invoice.com.exe C:\\temp\\evil.com 3.14 e.g. socket.io(x)")
+}
+
+test "URLs and their hosts" {
+    let text = "Get hxxps://cdn.evil[.]com:8443/a/b.php?id=1&x=(y). Then (http://1.2.3.4/x) and <https://ok.org/>."
+    assert got(text, "url") == ["https://cdn.evil.com:8443/a/b.php?id=1&x=(y)", "http://1.2.3.4/x", "https://ok.org/"]
+    assert got(text, "domain") == ["cdn.evil.com", "ok.org"]
+    assert got(text, "address") == ["1.2.3.4"]
+    assert got("$${jndi:ldap://evil.com/a}", "url") == ["ldap://evil.com/a"]
+    assert got("http://user:pw@evil.com/x http://dc01/share", "url") == ["http://user:pw@evil.com/x", "http://dc01/share"]
+    assert got("http://user:pw@evil.com/x http://dc01/share", "domain") == ["evil.com"]
+    assert got("hxxp[://]evil[.]com h**p://bad.net fxp://old[.]org/f", "url") == ["http://evil.com", "http://bad.net", "ftp://old.org/f"]
+    assert got("http://[2606:4700::1111]:80/x", "address") == ["2606:4700::1111"]
+    assert got("“https://evil.com/a”", "url") == ["https://evil.com/a"]
+    assert got("seen–evil.com—and “8.8.8.8” ‘bad.net’", "domain") == ["evil.com", "bad.net"]
+    assert got("seen–evil.com—and “8.8.8.8” ‘bad.net’", "address") == ["8.8.8.8"]
+}
+
+test "links with characters from beyond ASCII" {
+    assert got("http://é.com/ü?q=😀, x", "url") == ["http://é.com/ü?q=😀"]
+    assert got("http://a.😀 http://user@/x http://[junk", "url") == ["http://a.😀", "http://user@/x"]
+}
+
+test "emails" {
+    assert got("From: Bob.Smith+x@Evil.com, joe[@]bad[.]net; ann[at]worse[dot]org", "email") == ["Bob.Smith+x@evil.com", "joe@bad.net", "ann@worse.org"]
+    assert got("bob@evil.com", "domain").len() == 0
+    assert none("user@localhost look (at) this")
+}
+
+test "hashes, CVEs and techniques" {
+    let text = "MD5=d41d8cd98f00b204e9800998ecf8427e sha256:E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855 da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    let items = extract(text, Names.new()).items
+    assert items.len() == 3
+    assert items[0].note == "MD5" && items[1].note == "SHA-256" && items[2].note == "SHA-1"
+    assert none("00000000000000000000000000000000 d41d8cd98f00b204e9800998ecf8427 {747f3d96-6607-5d3f-0000-0010b3818500}")
+    assert got("cve-2021-44228, CVE-2024-3400. CVE-20-1", "cve") == ["CVE-2021-44228", "CVE-2024-3400"]
+    assert got("T1059.001 (T1566) attack.t1003.001 T2000 AT1059 T10590", "technique") == ["T1059.001", "T1566", "T1003.001"]
+}
+
+test "inside links, and import hashes" {
+    let vt = "https://www.virustotal.com/gui/file/ed01ebfbc9eb5bbea545af4d01bf5f1071661840480439c6e5babe8e080e41aa/detection"
+    assert got(vt, "hash") == ["ed01ebfbc9eb5bbea545af4d01bf5f1071661840480439c6e5babe8e080e41aa"]
+    assert got("https://nvd.nist.gov/vuln/detail/CVE-2021-44228#x", "cve") == ["CVE-2021-44228"]
+    assert got("https://github.com/a/b/blob/f339e7da7d05f6057fdfcdd3742bfcf365fee2a9/c", "hash").len() == 0
+    let items = extract("IMPHASH=27f6dc8a247a22308dd1beba5086b302 imphash: 0262d4147f21d681f8519ab2af79283f", Names.new()).items
+    assert items[0].note == "Imphash" && items[1].note == "Imphash"
+}
+
+test "repeats are counted once" {
+    let items = extract("evil.com http://evil.com/a evil[.]com", Names.new()).items
+    assert items.len() == 2
+    assert items[0].value == "evil.com" && items[0].count == 3
+}
+
+test "defanging" {
+    let names = Names.new()
+    assert defang("See https://evil.com/a.php, 8.8.8.8 and bob@evil.com.", names) == "See hxxps://evil[.]com/a.php, 8[.]8[.]8[.]8 and bob[@]evil[.]com."
+    assert defang("ldap://evil.com 2606:4700::1111", names) == "ldap[://]evil[.]com 2606[:]4700[:][:]1111"
+    assert defang("Run setup.sh at 3.14, then cmd.exe (really).", names) == "Run setup.sh at 3.14, then cmd.exe (really)."
+    assert refang("hxxps://evil[.]com/a[1].php f(.) [x] array[at] (.)").text == "https://evil.com/a[1].php f(.) [x] array[at] (.)"
+}
+
+test "defanging twice changes nothing, and refanging undoes it" (seed: u64, mut t: std.Tape) {
+    let parts = ["evil", ".", "com", "http", "hxxp", "s", "://", "[.]", "[", "]", "(", ")", "@", "[@]", ":", "[:]", "8", "1.2.3.4", "::1", "2606:4700::1", " ", "/", "é", "“", "dot", "[dot]", " [at] ", "a-", "_", "T1059", ".zip", "\\", "ldap", "[://]", "?", "\n"]
+    let names = Names.new()
+    for _ in 0..60 {
+        let s = ""
+        for _ in 0..t.pick(14) { s.push(parts[t.pick(parts.len())]) }
+        let once = defang(s, names)
+        assert defang(once, names) == once
+        assert refang(once).text == refang(refang(s).text).text
+    }
+}

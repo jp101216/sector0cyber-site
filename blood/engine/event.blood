@@ -1,0 +1,195 @@
+/// Windows events as JSON: evtx_dump and Winlogbeat layouts, or a flat object.
+namespace sigma
+
+/// Every field name the loaded rules use, each with a slot number. Events look names up here and
+/// never add any, so a log can't grow this table.
+pub struct Fields {
+    priv slots: Map<str, u64>,
+    pub names: Vec<str>,
+    /// Set by a rule that searches every value, so events keep the fields no rule names.
+    pub keep_all: bool,
+}
+
+/// Starts with the two Security 4688 names that stand in for Sysmon's, so events always keep them.
+pub fn Fields.new() -> Fields {
+    let f = Fields { slots: Map.new(), names: [], keep_all: false }
+    let _ = f.slot("NewProcessName")
+    let _ = f.slot("ParentProcessName")
+    f
+}
+
+/// The slot for `name`, added if it's new. Names ignore case.
+pub fn Fields.slot(mut f: Fields, name: str) -> u64 {
+    let key = std.text.lower(name)
+    if f.slots.lookup(key) is .Some(at) { return at }
+    let at = f.names.len()
+    f.names.push(name.clone())
+    f.slots.insert(key, at)
+    at
+}
+
+/// A field's text, and its lowercase copy for the usual case-insensitive checks.
+pub struct Value {
+    pub raw: str,
+    pub low: str,
+}
+
+/// One event: where it came from, and its field values.
+pub struct Event {
+    /// Lowercase, for routing.
+    pub channel: str,
+    pub id: str,
+    pub time: str,
+    pub computer: str,
+    pub record: str,
+    pub values: Vec<Value>,
+    /// Slot number to position in `values`, plus one; 0 when the event lacks the field.
+    priv index: Vec<u64>,
+}
+
+/// The value in `slot`, if the event has it.
+pub fn Event.value(e: Event, slot: u64) -> Option<view Value> from { e } {
+    if slot >= e.index.len() || e.index[slot] == 0 { return .None }
+    e.values.get_view(e.index[slot] - 1)
+}
+
+/// Text of a string, number or boolean. evtx_dump writes a value that also has attributes as
+/// `{"#attributes": .., "#text": value}`, and a repeated element as a list.
+priv fn scalar(n: std.json.DocNode) -> Option<str> {
+    if n.is_str() { return n.as_str() }
+    if n.is_number() || n.is_bool() { return .Some(std.text.from_utf8_lossy(n.raw_bytes())) }
+    if n.is_array() {
+        let out = ""
+        let any = false
+        let it = n.elems()
+        while it.next(n) is .Some(item) {
+            if scalar(item) is .Some(s) {
+                if any { out.push("\n") }
+                out.push(s)
+                any = true
+            }
+        }
+        return if any { .Some(out) } else { .None }
+    }
+    if n.get("#text") is .Some(t) { return scalar(t) }
+    .None
+}
+
+/// The first of the comma-separated `keys` that has a value.
+priv fn first_text(n: std.json.DocNode, keys: str) -> str {
+    for key in keys.split(",") {
+        if n.get(key) is .Some(v) {
+            let s = scalar(v) ?? ""
+            if s.len() > 0 { return s }
+        }
+    }
+    ""
+}
+
+/// Stores `raw` under `name`, unless no rule can read it or the field already has a value.
+priv fn put(mut e: Event, fields: Fields, name: str, move raw: str) {
+    if fields.slots.lookup(std.text.lower(name)) is .Some(slot) {
+        if e.index[slot] == 0 {
+            let low = std.text.lower(raw)
+            e.values.push(Value { raw, low })
+            e.index[slot] = e.values.len()
+        }
+    } else if fields.keep_all {
+        let low = std.text.lower(raw)
+        e.values.push(Value { raw, low })
+    }
+}
+
+/// Stores every scalar under `n` by its own key, whatever object it sits in.
+priv fn flatten(mut e: Event, fields: Fields, n: std.json.DocNode) {
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        if !f.key_eq("#attributes") {
+            if scalar(f.value) is .Some(s) {
+                put(mut e, fields, f.key_str(), s)
+            } else if f.value.is_object() {
+                flatten(mut e, fields, f.value)
+            } else if f.value.is_array() {
+                let items = f.value.elems()
+                while items.next(f.value) is .Some(item) { flatten(mut e, fields, item) }
+            }
+        }
+    }
+}
+
+/// Copies one slot to another name when the event lacks the second.
+priv fn alias(mut e: Event, fields: Fields, from: str, to: str) {
+    let .Some(slot) = fields.slots.lookup(std.text.lower(to)) else { return }
+    if e.index[slot] != 0 { return }
+    let .Some(source) = fields.slots.lookup(std.text.lower(from)) else { return }
+    e.index[slot] = e.index[source]
+}
+
+/// Stands in for a missing channel, so one provider's event 1 isn't taken for Sysmon's. A provider
+/// that isn't listed answers with its own name, which no route uses.
+priv fn channel_of(provider: str) -> str {
+    if provider == "microsoft-windows-sysmon" { return "microsoft-windows-sysmon/operational" }
+    if provider == "microsoft-windows-powershell" { return "microsoft-windows-powershell/operational" }
+    if provider == "microsoft-windows-security-auditing" { return "security" }
+    if provider == "powershell" { return "windows powershell" }
+    provider.clone()
+}
+
+/// Reads one event. `.None` when `root` isn't a JSON object.
+pub fn Event.read(root: std.json.DocNode, fields: Fields) -> Option<Event> {
+    if !root.is_object() { return .None }
+    let e = Event {
+        channel: "", id: "", time: "", computer: "", record: "",
+        values: [],
+        index: Vec.filled<u64>(fields.names.len(), 0),
+    }
+    let channel = ""
+    let provider = ""
+    if root.get("Event") is .Some(event) {
+        // evtx_dump: Event.System describes the record, EventData or UserData holds its fields.
+        if event.get("EventData") is .Some(data) { flatten(mut e, fields, data) }
+        if event.get("UserData") is .Some(data) { flatten(mut e, fields, data) }
+        if event.get("System") is .Some(sys) {
+            channel = first_text(sys, "Channel")
+            e.id = first_text(sys, "EventID")
+            e.computer = first_text(sys, "Computer")
+            e.record = first_text(sys, "EventRecordID")
+            if sys.get("TimeCreated") is .Some(t) {
+                if t.get("#attributes") is .Some(a) { e.time = first_text(a, "SystemTime") }
+            }
+            if sys.get("Provider") is .Some(p) {
+                if p.get("#attributes") is .Some(a) { provider = first_text(a, "Name") }
+            }
+            flatten(mut e, fields, sys)
+        }
+    } else if root.get("winlog") is .Some(w) {
+        // Winlogbeat and Elastic Agent.
+        if w.get("event_data") is .Some(data) { flatten(mut e, fields, data) }
+        if w.get("user_data") is .Some(data) { flatten(mut e, fields, data) }
+        channel = first_text(w, "channel")
+        e.id = first_text(w, "event_id")
+        e.computer = first_text(w, "computer_name")
+        e.record = first_text(w, "record_id")
+        e.time = first_text(root, "@timestamp")
+        provider = first_text(w, "provider_name")
+    } else {
+        channel = first_text(root, "Channel,LogName")
+        e.id = first_text(root, "EventID,EventId,EventCode,Id")
+        e.computer = first_text(root, "Computer,ComputerName,Hostname,MachineName")
+        e.record = first_text(root, "EventRecordID,RecordId,RecordNumber")
+        e.time = first_text(root, "UtcTime,SystemTime,TimeCreated,@timestamp")
+        provider = first_text(root, "Provider_Name,ProviderName,SourceName")
+        flatten(mut e, fields, root)
+    }
+    if e.id.len() > 0 { put(mut e, fields, "EventID", e.id.clone()) }
+    e.channel = if channel.len() > 0 { std.text.lower(channel) } else { channel_of(std.text.lower(provider)) }
+    if provider.len() > 0 { put(mut e, fields, "Provider_Name", provider) }
+    if e.computer.len() > 0 { put(mut e, fields, "Computer", e.computer.clone()) }
+    if channel.len() > 0 { put(mut e, fields, "Channel", channel.clone()) }
+    if e.id == "4688" && e.channel == "security" {
+        // Security logs name the same two fields differently from Sysmon.
+        alias(mut e, fields, "NewProcessName", "Image")
+        alias(mut e, fields, "ParentProcessName", "ParentImage")
+    }
+    .Some(e)
+}

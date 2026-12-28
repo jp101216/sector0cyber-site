@@ -1,0 +1,119 @@
+/// Sigma `logsource` blocks, turned into the Windows channels and event IDs they stand for.
+namespace sigma
+
+/// One place a rule looks: a lowercase channel, and the event IDs it reads there (none = all).
+pub struct Route {
+    pub channel: str,
+    pub ids: Vec<str>,
+}
+
+priv const SYSMON: str = "microsoft-windows-sysmon/operational"
+priv const POWERSHELL: str = "microsoft-windows-powershell/operational"
+
+priv fn sysmon(ids: str) -> Vec<Route> {
+    [Route { channel: SYSMON.clone(), ids: ids.split(",") }]
+}
+
+priv fn channels(names: str) -> Vec<Route> {
+    let out: Vec<Route> = []
+    for name in names.split(",") { out.push(Route { channel: name.clone(), ids: [] }) }
+    out
+}
+
+/// Sysmon, plus Security 4688 for process creation. `.None` when the category isn't known.
+priv fn category_routes(category: str) -> Option<Vec<Route>> {
+    if category == "process_creation" {
+        let out = sysmon("1")
+        out.push(Route { channel: "security", ids: ["4688"] })
+        return .Some(out)
+    }
+    let power = if category == "ps_script" { "4104" } else if category == "ps_module" { "4103" } else { "" }
+    if power.len() > 0 {
+        return .Some([
+            Route { channel: POWERSHELL.clone(), ids: [power.clone()] },
+            Route { channel: "powershellcore/operational", ids: [power.clone()] },
+        ])
+    }
+    let classic = if category == "ps_classic_start" { "400" } else if category == "ps_classic_provider_start" { "600" } else { "" }
+    if classic.len() > 0 { return .Some([Route { channel: "windows powershell", ids: [classic.clone()] }]) }
+    let table: Vec<(str, str)> = [
+        ("file_change", "2"), ("network_connection", "3"), ("sysmon_status", "4,16"),
+        ("process_termination", "5"), ("driver_load", "6"), ("image_load", "7"),
+        ("create_remote_thread", "8"), ("raw_access_thread", "9"), ("process_access", "10"),
+        ("file_event", "11"), ("registry_add", "12"), ("registry_delete", "12"),
+        ("registry_set", "13"), ("registry_rename", "14"), ("registry_event", "12,13,14"),
+        ("create_stream_hash", "15"), ("pipe_created", "17,18"), ("wmi_event", "19,20,21"),
+        ("dns_query", "22"), ("file_delete", "23,26"), ("clipboard_capture", "24"),
+        ("process_tampering", "25"), ("file_block_executable", "27"),
+        ("file_executable_detected", "29"), ("sysmon_error", "255"),
+    ]
+    for row in table {
+        if row.0 == category { return .Some(sysmon(row.1)) }
+    }
+    .None
+}
+
+priv fn service_routes(service: str) -> Option<Vec<Route>> {
+    let table: Vec<(str, str)> = [
+        ("security", "security"), ("system", "system"), ("application", "application"),
+        ("sysmon", "microsoft-windows-sysmon/operational"),
+        ("powershell", "microsoft-windows-powershell/operational,powershellcore/operational"),
+        ("powershell-classic", "windows powershell"),
+        ("taskscheduler", "microsoft-windows-taskscheduler/operational"),
+        ("wmi", "microsoft-windows-wmi-activity/operational"),
+        ("windefend", "microsoft-windows-windows defender/operational"),
+        ("bits-client", "microsoft-windows-bits-client/operational"),
+        ("firewall-as", "microsoft-windows-windows firewall with advanced security/firewall"),
+        ("codeintegrity-operational", "microsoft-windows-codeintegrity/operational"),
+        ("applocker", "microsoft-windows-applocker/msi and script,microsoft-windows-applocker/exe and dll,microsoft-windows-applocker/packaged app-deployment,microsoft-windows-applocker/packaged app-execution"),
+        ("dns-client", "microsoft-windows-dns client events/operational"),
+        ("dns-server", "dns server"),
+        ("ntlm", "microsoft-windows-ntlm/operational"),
+        ("appxdeployment-server", "microsoft-windows-appxdeploymentserver/operational"),
+        ("msexchange-management", "msexchange management"),
+        ("terminalservices-localsessionmanager", "microsoft-windows-terminalservices-localsessionmanager/operational"),
+        ("smbclient-security", "microsoft-windows-smbclient/security"),
+        ("driver-framework", "microsoft-windows-driverframeworks-usermode/operational"),
+        ("security-mitigations", "microsoft-windows-security-mitigations/kernel mode,microsoft-windows-security-mitigations/user mode"),
+        ("openssh", "openssh/operational"),
+        ("ldap", "microsoft-windows-ldap-client/debug"),
+    ]
+    for row in table {
+        if row.0 == service { return .Some(channels(row.1)) }
+    }
+    .None
+}
+
+/// The routes for a rule. No routes means every event. A category or service without a mapping
+/// is refused, because a rule that can never fire should say so.
+pub fn routes(product: str, category: str, service: str) -> Vec<Route> fails { BadRule } {
+    if product.len() > 0 && product != "windows" { fail BadRule { why: "logsource: product '$product' is not Windows" } }
+    if category.len() > 0 {
+        let .Some(found) = category_routes(category) else {
+            fail BadRule { why: "logsource: no mapping for category '$category'" }
+        }
+        return found
+    }
+    if service.len() > 0 {
+        let .Some(found) = service_routes(service) else {
+            fail BadRule { why: "logsource: no mapping for service '$service'" }
+        }
+        return found
+    }
+    []
+}
+
+/// Whether an event from `channel` with event ID `id` belongs to `list`. An event that names
+/// neither a channel nor a provider is judged by its ID alone.
+pub fn routed(list: Vec<Route>, channel: str, id: str) -> bool {
+    if list.len() == 0 { return true }
+    for r in list {
+        if channel.len() == 0 || r.channel == channel {
+            if r.ids.len() == 0 { return true }
+            for want in r.ids {
+                if want == id { return true }
+            }
+        }
+    }
+    false
+}

@@ -1,0 +1,12 @@
+/// The engine behind sector0cyber.com/tools. `caps: []` grants nothing, so the compiler refuses any
+/// code here that reads a file, opens a connection or checks the time.
+Package {
+    name: "engine"
+    version: "0.1.0"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "yaml", source: .Blood, caps: [] }
+        Dep { name: "regex", source: .Blood, caps: [] }
+    ]
+}

@@ -1,0 +1,127 @@
+/// Sigma condition lines, compiled to a small stack program.
+namespace sigma
+
+/// Why a rule was not loaded.
+@derive(Eq, Show)
+pub struct BadRule {
+    pub why: str,
+}
+
+/// One step of a compiled condition. `Sel` pushes a selection's result; the rest combine what is
+/// on the stack.
+@derive(Copy, Eq, Show)
+pub enum Op { Sel { index: u64 }, And, Or, Not }
+
+priv const MAX_NESTING: u64 = 64
+
+priv struct Reader {
+    priv words: Vec<str>,
+    priv at: u64,
+    priv depth: u64,
+    priv ops: Vec<Op>,
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let paren = b == '(' || b == ')'
+        if paren || std.text.is_ascii_space(b) {
+            if i > from { out.push(text[from..i].clone()) }
+            if paren { out.push(if b == '(' { "(" } else { ")" }) }
+            from = i + 1
+        }
+    }
+    if from < text.len() { out.push(text[from..text.len()].clone()) }
+    out
+}
+
+/// The current word in lowercase, or `""` at the end.
+priv fn peek(r: Reader) -> str {
+    if r.at < r.words.len() { std.text.lower(r.words[r.at]) } else { "" }
+}
+
+/// Pushes every selection that `pattern` names, joined with `And` or `Or`.
+priv fn push_group(mut r: Reader, names: Vec<str>, pattern: str, every: bool) fails { BadRule } {
+    let them = std.text.lower(pattern) == "them"
+    let want = Pattern.compile(pattern, .Whole, true, false)
+    let found: u64 = 0
+    for i in 0..names.len() {
+        let hit = if them { !names[i].starts_with("_") } else { want.matches(names[i]) }
+        if hit {
+            r.ops.push(.Sel { index: i })
+            if found > 0 { r.ops.push(if every { Op.And } else { Op.Or }) }
+            found += 1
+        }
+    }
+    if found == 0 { fail BadRule { why: "condition: no selection matches '$pattern'" } }
+}
+
+priv fn read_atom(mut r: Reader, names: Vec<str>) fails { BadRule } {
+    if r.at >= r.words.len() { fail BadRule { why: "condition ends too early" } }
+    let word = r.words[r.at].clone()
+    let lower = std.text.lower(word)
+    r.at += 1
+    if lower == "not" {
+        r.depth += 1
+        if r.depth > MAX_NESTING { fail BadRule { why: "condition is nested too deeply" } }
+        read_atom(mut r, names)?
+        r.depth -= 1
+        r.ops.push(.Not)
+        return
+    }
+    if word == "(" {
+        r.depth += 1
+        if r.depth > MAX_NESTING { fail BadRule { why: "condition is nested too deeply" } }
+        read_or(mut r, names)?
+        if peek(r) != ")" { fail BadRule { why: "condition: missing ')'" } }
+        r.at += 1
+        r.depth -= 1
+        return
+    }
+    if (lower == "1" || lower == "any" || lower == "all") && peek(r) == "of" {
+        r.at += 1
+        if r.at >= r.words.len() { fail BadRule { why: "condition: nothing after 'of'" } }
+        let pattern = r.words[r.at].clone()
+        r.at += 1
+        push_group(mut r, names, pattern, lower == "all")?
+        return
+    }
+    for i in 0..names.len() {
+        if names[i] == word {
+            r.ops.push(.Sel { index: i })
+            return
+        }
+    }
+    fail BadRule { why: "condition: unknown selection '$word'" }
+}
+
+priv fn read_and(mut r: Reader, names: Vec<str>) fails { BadRule } {
+    read_atom(mut r, names)?
+    while peek(r) == "and" {
+        r.at += 1
+        read_atom(mut r, names)?
+        r.ops.push(.And)
+    }
+}
+
+priv fn read_or(mut r: Reader, names: Vec<str>) fails { BadRule } {
+    read_and(mut r, names)?
+    while peek(r) == "or" {
+        r.at += 1
+        read_and(mut r, names)?
+        r.ops.push(.Or)
+    }
+}
+
+/// Compiles `text` against the rule's selection `names`. `not` binds tightest, then `and`,
+/// then `or`.
+pub fn compile_condition(text: str, names: Vec<str>) -> Vec<Op> fails { BadRule } {
+    if text.contains("|") { fail BadRule { why: "condition: '|' aggregation is not supported" } }
+    let r = Reader { words: words_of(text), at: 0, depth: 0, ops: [] }
+    read_or(mut r, names)?
+    if r.at < r.words.len() { fail BadRule { why: "condition: unexpected '${r.words[r.at]}'" } }
+    let Reader { ops, .. } = move r
+    ops
+}
