@@ -9,6 +9,14 @@ The homepage is plain HTML and CSS, with no build step and no JavaScript.
 - `og.png` is the picture that shows when someone shares the link.
 - `fonts/` holds Chakra Petch and JetBrains Mono, both under the SIL Open Font License.
 
+## Business card
+
+`card/` is the digital business card at [sector0cyber.com/card](https://sector0cyber.com/card/). It is plain HTML and CSS, with no JavaScript.
+
+- `card/index.html` holds the links and `card/card.css` holds the look.
+- `card/jessie-parker.vcf` is the file behind the Save contact button. Change it too when the name, title or email changes.
+- `card/og.png` is the picture that shows when someone shares the card.
+
 ## Browser tools
 
 `tools/` is the page at [sector0cyber.com/tools](https://sector0cyber.com/tools/). It lists the indicators in a report, defangs and refangs links, and runs Sigma rules over Windows event logs, all in the visitor's browser.
