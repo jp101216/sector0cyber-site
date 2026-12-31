@@ -27,3 +27,10 @@ The homepage is plain HTML and CSS, with no build step and no JavaScript.
 - `blood/` holds the engines, written in [Blood](https://blood-lang.org), with their tests, the starter rules and the sample log. After a change there, run `blood/build.sh`. It needs Blood 0.0.25, Clang 16 or newer, `wasm-ld` and Node.
 
 The page's security policy sets `connect-src 'none'`, so no script on it can open a connection. That is why the engines arrive as scripts instead of being fetched. Keep it that way: the page tells visitors to check.
+
+## Rusty Key
+
+`rusty-key/` is the page at [sector0cyber.com/rusty-key](https://sector0cyber.com/rusty-key/). It finds accounts that are easier to reset than to log in to.
+
+- Everything except `og.png` is copied from `web/` in the [rusty-key](https://github.com/jp101216/rusty-key) repo. Make changes there, run `web/build.sh`, then copy the files here.
+- It uses the fonts in `fonts/`, and the same `connect-src 'none'` policy as the browser tools. Work is saved in the visitor's own browser.

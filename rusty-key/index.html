@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- connect-src 'none' backs the promise on this page: scripts can't open a connection, even to this site -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; img-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Rusty Key | Sector 0 Cyber</title>
+<meta name="description" content="Find the accounts that are easier to reset than to log in to. Free, open source, and it runs in your browser.">
+<meta name="theme-color" content="#05080A">
+<link rel="canonical" href="https://sector0cyber.com/rusty-key/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sector 0 Cyber">
+<meta property="og:title" content="Rusty Key: account recovery path mapper">
+<meta property="og:description" content="Find the accounts that are easier to reset than to log in to. Runs in your browser.">
+<meta property="og:url" content="https://sector0cyber.com/rusty-key/">
+<meta property="og:image" content="https://sector0cyber.com/rusty-key/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A domain admin account that scores 4 for login and 1 once resets are counted">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<link rel="stylesheet" href="rusty-key.css">
+<script src="engine.js" defer></script>
+<script src="rusty-key.js" defer></script>
+</head>
+<body>
+<header class="band top">
+  <div>
+    <div class="bar"><a class="home" href="https://sector0cyber.com" aria-label="Sector 0 Cyber">SECTOR<svg class="zero" viewBox="164 92 272 416" aria-hidden="true"><defs><mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="600" height="600"><rect width="600" height="600" fill="#fff"/><path d="M150,532 L450,68" stroke="#000" stroke-width="50"/></mask></defs><path d="M254,115 L346,115 L410,179 L410,421 L346,485 L254,485 L190,421 L190,179 Z" fill="none" stroke="#2BFF88" stroke-width="46" mask="url(#cut)"/><path d="M172,499 L428,101" stroke="#fff" stroke-width="18"/></svg></a><button id="undo" disabled>Undo</button></div>
+    <p class="name">Rusty Key</p>
+    <h1 id="finding">Checking the resets…</h1>
+    <p id="client"></p>
+    <div id="chart" class="rows"></div>
+    <p class="key"><span><i class="hold"></i>Strength left after resets</span><span><i class="gap"></i>Strength the resets give away</span></p>
+  </div>
+</header>
+<nav aria-label="Sections"><button data-tab="fixes">Fixes</button><button data-tab="accounts">Accounts</button><button data-tab="routes">Routes</button><button data-tab="file">File</button></nav>
+<main class="band">
+  <div id="view"></div>
+  <div class="about"><p id="privacy"></p><p>It works from interviews and written policy, for organizations that agreed to the assessment. <a href="https://github.com/jp101216/rusty-key">Source on GitHub</a>. <a href="licenses.txt">Open source licenses</a>.</p></div>
+</main>
+<noscript><p class="band">Rusty Key needs JavaScript to run.</p></noscript>
+<dialog id="editor"><form id="form"></form></dialog>
+<div id="say" role="status" hidden></div>
+</body>
+</html>
